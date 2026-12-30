@@ -4,7 +4,9 @@
 Usage: extract-conversations.py <project-dir> <output-dir> [options]
 
 Options:
-  --codex-project DIR Use Codex rollouts from exactly this project
+  --codex-project DIR Use Codex rollouts from this Git project and its linked worktrees
+  --checkpoint FILE Skip unchanged files from a prior review
+  --next-checkpoint FILE Write a candidate checkpoint after extraction
   --batches N        Number of batch manifests to create (default: 5)
   --from YYYY-MM-DD  Include conversations modified on or after this date
   --to YYYY-MM-DD    Include conversations modified on or before this date
@@ -21,9 +23,13 @@ Output:
 """
 
 import argparse
+import hashlib
 import json
 import os
 import sys
+import subprocess
+import uuid
+from functools import lru_cache
 from pathlib import Path
 from datetime import date, datetime
 
@@ -46,11 +52,70 @@ def codex_message(record):
     return {"type": item["role"], "message": {"content": blocks}}
 
 
+@lru_cache(maxsize=4096)
+def git_common_dir(directory: Path):
+    """Compare local Git identities, including worktrees outside the checkout."""
+    if not directory.is_dir():
+        return None
+    env = os.environ.copy()
+    for key in ("GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"):
+        env.pop(key, None)
+    try:
+        result = subprocess.run(
+            ["git", "rev-parse", "--path-format=absolute", "--git-common-dir"],
+            cwd=directory, capture_output=True, text=True, env=env,
+        )
+    except OSError:
+        return None
+    if result.returncode == 0:
+        return Path(result.stdout.rstrip("\n")).resolve()
+    return None
+
+
+def belongs_to_project(meta, project):
+    cwd = meta.get("cwd") if isinstance(meta, dict) else None
+    if not isinstance(cwd, str) or "\x00" in cwd or not Path(cwd).is_absolute():
+        return False
+    try:
+        directory = Path(cwd).resolve()
+    except (OSError, RuntimeError):
+        return False
+    if directory == project:
+        return True
+    common = git_common_dir(project)
+    if common is None:
+        return False
+    if directory.is_dir():
+        return git_common_dir(directory) == common
+    # A removed checkout cannot be identified by its path or a shared remote.
+    try:
+        key = str(uuid.UUID(meta.get("id") or meta.get("session_id")))
+    except (ValueError, TypeError, AttributeError):
+        return False
+    receipt = common / "brainmaxxing" / "worktree-sessions" / key
+    return receipt.is_file() and not receipt.is_symlink()
+
+
+def read_metadata(stream):
+    """Stop at the first session header, before parsing any conversation body."""
+    for line in stream:
+        try:
+            record = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(record, dict) and record.get("type") == "session_meta":
+            return record.get("payload")
+        if isinstance(record, dict) and record.get("type") == "response_item":
+            break
+    return None
+
+
 def extract_messages(fpath: Path, project: Path = None) -> list[str]:
     """Extract user and assistant text messages from a JSONL conversation file."""
     messages = []
-    matched = project is None
-    with open(fpath, encoding="utf-8") as f:
+    with open(fpath, encoding="utf-8", errors="replace") as f:
+        if project is not None and not belongs_to_project(read_metadata(f), project):
+            return []
         for line in f:
             try:
                 d = json.loads(line)
@@ -60,15 +125,8 @@ def extract_messages(fpath: Path, project: Path = None) -> list[str]:
             if not isinstance(d, dict):
                 continue
             if project is not None:
-                if d.get("type") == "session_meta":
-                    meta = d.get("payload")
-                    cwd = meta.get("cwd") if isinstance(meta, dict) else None
-                    if not isinstance(cwd, str) or not cwd or Path(cwd).resolve() != project:
-                        return []
-                    matched = True
-                    continue
-                if not matched:
-                    continue
+                if d.get("type") == "session_meta" and not belongs_to_project(d.get("payload"), project):
+                    return []
                 d = codex_message(d)
             msg_type = d.get("type", "")
             msg = d.get("message", {})
@@ -127,8 +185,12 @@ def main():
                         help="Minimum file size in bytes (default: 500)")
 
     parser.add_argument("--codex-project", type=Path,
-                        help="Read Codex rollouts recursively, limited to this exact project root")
+                        help="Read Codex rollouts recursively, limited to this Git repository and its worktrees")
+    parser.add_argument("--checkpoint", type=Path, help="Skip previously reviewed, unchanged Codex rollouts")
+    parser.add_argument("--next-checkpoint", type=Path, help="Write a proposed checkpoint for promotion after review")
     args = parser.parse_args()
+    if (args.checkpoint or args.next_checkpoint) and not args.codex_project:
+        parser.error("checkpoints require --codex-project")
     if args.batches < 1:
         parser.error("--batches must be positive")
     project = args.codex_project.resolve() if args.codex_project else None
@@ -138,6 +200,18 @@ def main():
     os.makedirs(args.output_dir, mode=0o700, exist_ok=True)
     if any(Path(args.output_dir).iterdir()):
         parser.error("use a fresh empty output directory")
+
+    # Only matching, reviewed files are tracked. No transcript text is cached.
+    scope = str(git_common_dir(project) or project) if project else ""
+    state = {"version": 1, "scope": scope, "files": {}}
+    if args.checkpoint and args.checkpoint.is_file():
+        try:
+            previous = json.loads(args.checkpoint.read_text(encoding="utf-8"))
+            if (previous.get("version") == 1 and previous.get("scope") == scope
+                    and isinstance(previous.get("files"), dict)):
+                state["files"] = previous["files"]
+        except (ValueError, AttributeError):
+            print("Invalid checkpoint, performing a full scan", file=sys.stderr)
 
     # Find conversation files, applying size and date filters
     files = []
@@ -169,13 +243,23 @@ def main():
 
     # Extract messages
     extracted = []
+    skipped = 0
     for fpath in files:
+        if args.checkpoint or args.next_checkpoint:
+            stat = fpath.stat()
+            key = hashlib.sha256(str(fpath.resolve()).encode()).hexdigest()
+            fingerprint = [stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns]
+            if state["files"].get(key) == fingerprint:
+                skipped += 1
+                continue
         messages = extract_messages(fpath, project)
         if messages:
             out_path = f"{args.output_dir}/{len(extracted):03d}_{fpath.stem}.txt"
             with open(out_path, "x", encoding="utf-8") as out:
                 out.write("\n\n".join(messages))
             extracted.append(out_path)
+            if args.next_checkpoint:
+                state["files"][key] = fingerprint
 
     print(f"Extracted {len(extracted)} conversations with content", file=sys.stderr)
 
@@ -192,6 +276,12 @@ def main():
         with open(manifest, "x") as mf:
             mf.write("\n".join(batch_files) + "\n")
         print(f"Batch {b}: {len(batch_files)} conversations", file=sys.stderr)
+
+    if args.next_checkpoint:
+        with args.next_checkpoint.open("x", encoding="utf-8") as stream:
+            json.dump(state, stream, sort_keys=True)
+    if args.checkpoint:
+        print(f"Skipped {skipped} unchanged reviewed conversations", file=sys.stderr)
 
     # Print output dir for the caller
     print(args.output_dir)

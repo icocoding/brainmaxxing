@@ -56,7 +56,11 @@ The startup hook loads `brain/index.md`, `brain/principles.md` and optional `bra
 echo '{"hook_event_name":"PostToolUse","tool_input":{"command":"brain/"}}' | python3 .codex/hooks/brain.py
 ```
 
-Run `$ruminate` to review local Codex rollouts whose recorded working directory matches the project root. This is an explicit operation. Startup only reads the vault. Run `python3 -m unittest discover -s tests` in the source checkout to test with synthetic data.
+Run `$ruminate` to review local Codex rollouts from the current repository. The extractor checks the session header before reading messages. Subdirectories and linked Git worktrees (including Noodle worktrees) share a Git common directory. Separate clones and nested repositories stay isolated, even when they share a remote.
+
+When the startup hook runs in a linked worktree, it records an empty file named after the session UUID in the shared Git directory under `brainmaxxing/worktree-sessions/`. This allows the main checkout to recognize that session after cleanup. Older sessions from deleted worktrees without a record are skipped. No conversation text is stored there.
+
+The skill proposes a checkpoint for each completed review. The local `brainmaxxing/review.json` file contains hashed rollout paths, file sizes and timestamps. Subsequent reviews skip unchanged files and reprocess changed sessions. For a full scan, omit both checkpoint flags when running the extractor. Run `python3 -m unittest discover -s tests` in the source checkout to test with synthetic data.
 
 ### Claude Code
 

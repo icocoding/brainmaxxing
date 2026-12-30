@@ -1,4 +1,7 @@
 import json
+import uuid
+import io
+import runpy
 from pathlib import Path
 import shutil
 import subprocess
@@ -80,6 +83,101 @@ class Integration(unittest.TestCase):
             ]
             (folder / f"rollout-{key}.jsonl").write_text("\n".join(records))
         self.assertEqual(self.extract("--codex-project", self.root), "[USER]: mine\n\n[ASSISTANT]: 好的")
+
+    def test_git_project_and_worktrees(self):
+        def git(directory, *args):
+            subprocess.run(["git", *args], cwd=directory, capture_output=True, check=True)
+
+        project = self.root / "project"
+        project.mkdir()
+        git(project, "init")
+        git(project, "-c", "user.name=Tester", "-c", "user.email=test@example.org",
+            "commit", "--allow-empty", "-m", "initial")
+        worktrees = project / ".worktrees"
+        worktrees.mkdir()
+        noodle = worktrees / "cook"
+        external = self.root / "external"
+        for path in (noodle, external):
+            git(project, "worktree", "add", "--detach", str(path))
+        child = noodle / "src"
+        child.mkdir()
+        nested = project / "nested"
+        nested.mkdir()
+        git(nested, "init")
+        sibling = self.root / "project-other"
+        sibling.mkdir()
+        git(sibling, "init")
+        sessions = self.root / "sessions"
+        sessions.mkdir()
+        subdir = project / "src"
+        subdir.mkdir()
+        accepted = (project, subdir, noodle, child, external)
+        for i, cwd in enumerate((*accepted, nested, sibling, self.root / "missing")):
+            meta = {"type": "session_meta", "payload": {"cwd": str(cwd)}}
+            message = {"type": "response_item", "payload": {"type": "message", "role": "user",
+                       "content": [{"type": "input_text", "text": str(i)}]}}
+            (sessions / f"rollout-{i}.jsonl").write_text(json.dumps(meta) + "\n" + json.dumps(message))
+        for selected in (project, noodle):
+            out = self.root / ("out-" + selected.name)
+            subprocess.run([sys.executable, EXTRACT, sessions, out, "--min-size", "0",
+                            "--codex-project", selected], check=True, capture_output=True)
+            self.assertEqual({file.read_text() for file in out.glob("*.txt")},
+                             {f"[USER]: {i}" for i in range(len(accepted))})
+
+    def test_removed_worktree(self):
+        def git(*args):
+            subprocess.run(["git", *args], cwd=self.root, check=True, capture_output=True)
+
+        git("init")
+        git("-c", "user.name=Tester", "-c", "user.email=test@example.org",
+            "commit", "--allow-empty", "-m", "initial")
+        linked = self.root / "cook"
+        git("worktree", "add", "--detach", str(linked))
+        shutil.copytree(ROOT / ".codex", linked / ".codex")
+        (linked / "brain").mkdir()
+        session_id = str(uuid.uuid4())
+        event = {"hook_event_name": "SessionStart", "session_id": session_id}
+        subprocess.run([sys.executable, linked / ".codex/hooks/brain.py"],
+                       input=json.dumps(event), text=True, check=True)
+        git("worktree", "remove", "--force", str(linked))
+        for key in (session_id, str(uuid.uuid4())):
+            header = {"type": "session_meta", "payload": {"id": key, "cwd": str(linked)}}
+            msg = {"type": "response_item", "payload": {"type": "message", "role": "user",
+                   "content": [{"type": "input_text", "text": key}]}}
+            (self.root / f"rollout-{key}.jsonl").write_text(json.dumps(header) + "\n" + json.dumps(msg))
+        self.assertEqual(self.extract("--codex-project", self.root), "[USER]: " + session_id)
+
+    def test_metadata_only(self):
+        read = runpy.run_path(str(EXTRACT))["read_metadata"]
+        stream = io.StringIO('{"type":"session_meta","payload":{"cwd":"/other"}}\nbody')
+        self.assertEqual(read(stream), {"cwd": "/other"})
+        self.assertEqual(stream.read(), "body")
+
+    def test_incremental_review(self):
+        def write(name, text):
+            header = {"type": "session_meta", "payload": {"cwd": str(self.root)}}
+            msg = {"type": "response_item", "payload": {"type": "message", "role": "user",
+                   "content": [{"type": "input_text", "text": text}]}}
+            (self.root / f"rollout-{name}.jsonl").write_text(json.dumps(header) + "\n" + json.dumps(msg))
+
+        def scan(name, *args):
+            output = self.root / name
+            subprocess.run([sys.executable, EXTRACT, self.root, output, "--min-size", "0",
+                            "--codex-project", self.root, *args], check=True, capture_output=True)
+            return {p.read_text() for p in output.glob("*.txt")}
+
+        checkpoint = self.root / "review.json"
+        write("one", "private note")
+        write("two", "unchanged")
+        self.assertEqual(len(scan("first", "--next-checkpoint", checkpoint)), 2)
+        self.assertNotIn("private note", checkpoint.read_text())
+        self.assertEqual(scan("second", "--checkpoint", checkpoint), set())
+        write("one", "changed")
+        write("three", "new")
+        self.assertEqual(scan("third", "--checkpoint", checkpoint), {"[USER]: changed", "[USER]: new"})
+        self.assertEqual(len(scan("full")), 3)
+        checkpoint.write_text("broken")
+        self.assertEqual(len(scan("recover", "--checkpoint", checkpoint)), 3)
 
     def test_claude(self):
         records = [{"type": "user", "message": {"content": "Keep the existing tests"}},
