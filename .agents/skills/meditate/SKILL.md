@@ -7,30 +7,31 @@ description: >-
 
 # Meditate
 
-**Quality bar:** A note earns its place by being **high-signal** (Claude would reliably get this wrong without it), **high-frequency** (comes up in most sessions or most tasks of a type), or **high-impact** (getting it wrong causes significant damage or wasted work). Everything else is noise. A lean, precise brain outperforms a comprehensive but bloated one.
+**Quality bar:** A note earns its place by being **high-signal** (the agent would reliably get this wrong without it), **high-frequency** (comes up in most sessions or most tasks of a type), or **high-impact** (getting it wrong causes significant damage or wasted work). Everything else is noise. A lean, precise brain outperforms a comprehensive but bloated one.
 
 ## Process
 
 ### 1. Build snapshots
 
 ```bash
-sh .agents/skills/meditate/scripts/snapshot.sh brain/ /tmp/brain-snapshot.md
-sh .agents/skills/meditate/scripts/snapshot.sh .agents/skills/ /tmp/skills-snapshot.md
+AUDIT_DIR=$(mktemp -d)
+sh .agents/skills/meditate/scripts/snapshot.sh brain/ "$AUDIT_DIR/brain-snapshot.md"
+sh .agents/skills/meditate/scripts/snapshot.sh .agents/skills/ "$AUDIT_DIR/skills-snapshot.md"
 ```
 
-Files are delimited with `=== path/to/file.md ===` headers. Also locate the auto-memory directory (`~/.claude/projects/<project>/memory/`).
+Files are delimited with `=== path/to/file.md ===` headers. For Claude Code use CLAUDE.md and the project auto-memory directory. For Codex use AGENTS.md and only project-scoped notes. Skip missing inputs. Remove the private snapshots after the audit.
 
 ### 2. Auditor (blocking — its report feeds step 3)
 
-Spawn `general-purpose` subagent. See `references/agents.md` for the full prompt spec. Inputs: brain snapshot, auto-memory path, CLAUDE.md path.
+Use a read-only reviewer when available and authorized. Otherwise run the audit directly. See `references/agents.md` for the full prompt spec. Inputs: brain snapshot, auto-memory path, project instructions path.
 
-Audits brain notes, CLAUDE.md, and auto-memory for staleness, redundancy, low-value content, verbosity, and orphans. Returns a categorized report.
+Audits brain notes, project instructions, and project memory for staleness, redundancy, low-value content, verbosity, and orphans. Returns a categorized report.
 
 **Early-exit gate:** If the auditor finds fewer than 3 actionable items, skip step 3 and go directly to step 4.
 
 ### 3. Reviewer (after auditor completes)
 
-Spawn one `general-purpose` subagent. See `references/agents.md` for the full prompt spec. Inputs: brain snapshot, skills snapshot, auditor report, `brain/principles.md`.
+Use the same delegation rules as step 2. See `references/agents.md` for the full prompt spec. Inputs: brain snapshot, skills snapshot, auditor report, `brain/principles.md`.
 
 Combines three concerns in a single pass:
 - **Synthesis**: Proposes missing wikilinks, flags principle tensions, suggests clarifications.
@@ -57,8 +58,8 @@ Apply all changes directly. The user reviews the diff.
 - **Tensions**: Reword to clarify boundaries
 - **New principles**: Only from the distillation section, only if genuinely independent. Write brain files and update `brain/principles.md`
 - **Merge principles**: Look for principles that are subsets or specific applications of each other — merge the narrower into the broader
-- **CLAUDE.md issues**: Rewrite or delete
-- **Stale memories**: Delete or rewrite
+- **Project instruction issues**: Rewrite or delete
+- **Stale project notes**: Delete or rewrite
 
 ### 7. Housekeep
 

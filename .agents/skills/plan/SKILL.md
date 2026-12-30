@@ -10,7 +10,7 @@ description: >-
 
 Produce implementation plans grounded in project principles. Write plans to `brain/plans/`. **Do NOT implement anything — the plan is the deliverable.**
 
-**Use Tasks to track progress.** Create a task for each step (TaskCreate), mark each in_progress when starting and completed when done (TaskUpdate). Check TaskList after completing each step.
+Track progress with the available planning tool or a checklist.
 
 ## Step 0 — Triage Complexity
 
@@ -33,7 +33,7 @@ Read `brain/principles.md`. Follow every `[[wikilink]]` and read each linked pri
 
 ## Step 2 — Define Scope and Constraints
 
-Use `AskUserQuestion` to resolve ambiguity before exploring the codebase:
+Ask the user about ambiguity that changes the scope before exploring the codebase:
 
 - What is in scope vs explicitly out of scope?
 - Are there constraints (dependencies, platform requirements, existing patterns to preserve)?
@@ -43,15 +43,15 @@ Frame questions with concrete options. If the request is already clear, confirm 
 
 ## Step 3 — Explore Context with Subagents
 
-**Always** delegate exploration to subagents via the `Task` tool. Never do large-scale codebase exploration in the main context.
+Delegate exploration when available and authorized. Otherwise investigate directly.
 
-Spawn exploration agents (subagent_type: `Explore`) to:
+Use read-only exploration to:
 - Read existing code in affected areas
 - Identify patterns, conventions, and dependencies
 - Map architecture relevant to the change
 - Find tests, types, and related infrastructure
 
-Run multiple agents in parallel when investigating independent areas.
+Parallelize independent investigations when permitted.
 
 ## Step 4 — Gather Domain Skills
 
