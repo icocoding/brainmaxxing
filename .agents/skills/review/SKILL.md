@@ -9,7 +9,7 @@ description: >-
 
 Thorough review grounded in project principles. **Do NOT make changes — the review is the deliverable.**
 
-**Use Tasks to track progress.** Create a task for each step below (TaskCreate), mark each in_progress when starting and completed when done (TaskUpdate). Check TaskList after each step.
+Track progress with the available planning tool or a checklist.
 
 ## Step 1 — Load Principles
 
@@ -29,14 +29,14 @@ Auto-detect review mode from change size:
 
 For **SMALL CHANGE** reviews, read files directly in the main context — delegation overhead exceeds the cost of reading a few files.
 
-For **BIG CHANGE** reviews, delegate exploration to subagents via the `Task` tool.
+For **BIG CHANGE** reviews, delegate when available and authorized. Otherwise investigate directly.
 
-Spawn exploration agents (subagent_type: `Explore`) to:
+Use read-only exploration to:
 - Read the code or plan under review
 - Identify dependencies, callers, and downstream effects
 - Map relevant types, tests, and infrastructure
 
-Run multiple agents in parallel when investigating independent areas.
+Parallelize independent investigations when permitted.
 
 ## Step 4 — Gather Domain Skills
 
@@ -109,7 +109,7 @@ For each changed file, check against loaded principles. Common violations:
 - **medium**: Worth fixing but not blocking on its own. Multiple mediums may trigger rejection.
 - **low**: Style, documentation, minor improvements. Note but don't block on these.
 
-When using `AskUserQuestion`, label each option with issue NUMBER and option LETTER. Recommended option is always first.
+When asking the user, label each option with issue NUMBER and option LETTER. Recommended option is always first.
 
 ## Step 7 — Verdict
 
